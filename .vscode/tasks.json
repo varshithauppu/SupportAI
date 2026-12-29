@@ -1,0 +1,26 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Run Backend",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/run_backend.ps1"],
+      "isBackground": true
+    },
+    {
+      "label": "Run Customer Chat",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/run_customer.ps1"],
+      "isBackground": true
+    },
+    {
+      "label": "Run Admin Dashboard",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/run_admin.ps1"],
+      "isBackground": true
+    }
+  ]
+}

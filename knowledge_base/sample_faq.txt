@@ -1,0 +1,11 @@
+AI Customer Support Agent — Demo FAQ
+
+Return policy
+The demo store accepts return requests within 30 days of delivery. The final refund decision is made by an authorized support representative.
+
+Delivery policy
+Processing orders are prepared before shipment. Shipped and in-transit orders include demo tracking data only. The displayed demo information is not connected to a real retailer.
+
+Customer support
+Customers can ask for a human support representative at any time. The system creates a support ticket and shows it in the dashboard. This demo does not confirm that a live human agent is online.
+
