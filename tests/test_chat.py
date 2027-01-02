@@ -2,7 +2,8 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.database.models import Base, Customer, Order
+from app.database.models import Base, Customer, Order, Ticket
+from app.services.ai_service import UNAVAILABLE_MESSAGE
 from app.services.chat_service import ChatService
 from app.services.sentiment_service import analyze_sentiment
 
@@ -29,7 +30,11 @@ def db():
     session.close()
 
 
-def test_empty_message_is_rejected(db):
+def test_empty_message_is_rejected(db, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.chat_service.RagService",
+        lambda: StubRagService(),
+    )
     with pytest.raises(ValueError, match="cannot be empty"):
         ChatService().respond(db, "")
 
@@ -40,14 +45,44 @@ def test_sentiment_labels():
     assert analyze_sentiment("This is terrible and broken") == "Negative"
 
 
-def test_human_request_creates_escalation(db):
+def test_human_request_creates_escalation(db, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.chat_service.RagService",
+        lambda: StubRagService(),
+    )
     response = ChatService().respond(
         db,
-        "I want to talk to a human agent",
+        "I want to speak to a human agent",
         customer_id="CUST-TEST",
     )
     assert response.escalated is True
     assert response.ticket_id
+    assert db.get(Ticket, response.ticket_id).priority == "High"
+
+
+def test_ollama_unavailable_returns_existing_customer_fallback(db, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.chat_service.RagService",
+        lambda: StubRagService(),
+    )
+    service = ChatService()
+
+    def fail_generation(prompt):
+        raise RuntimeError(UNAVAILABLE_MESSAGE)
+
+    monkeypatch.setattr(
+        service.ai,
+        "generate",
+        fail_generation,
+    )
+
+    response = service.respond(
+        db,
+        "How can I get help?",
+        customer_id="CUST-TEST",
+    )
+
+    assert response.message == UNAVAILABLE_MESSAGE
 
 
 @pytest.mark.parametrize(
@@ -76,6 +111,8 @@ def test_policy_questions_reach_knowledge_retrieval(db, monkeypatch, message):
     assert "FAQ policy context" in prompts[0]
     assert response.message == "FAQ-based answer"
     assert response.sources[0].document_name == "sample_faq.txt"
+    assert response.escalated is False
+    assert response.ticket_id is None
 
 
 def test_order_tracking_request_without_id_asks_for_order_id(db, monkeypatch):
@@ -239,3 +276,78 @@ def test_three_message_order_lookup_resumes_after_customer_id(db, monkeypatch):
     assert "Status: Shipped" in final_response.message
     assert "Tracking information: Demo data only" in final_response.message
     assert not rag.queries
+
+
+def test_return_and_refund_policy_question_uses_rag_without_escalation(
+    db,
+    monkeypatch,
+):
+    rag = StubRagService([
+        {
+            "document_name": "sample_faq.txt",
+            "excerpt": "Returns are accepted within 30 days of delivery.",
+        },
+    ])
+    monkeypatch.setattr("app.services.chat_service.RagService", lambda: rag)
+    service = ChatService()
+    prompts = []
+    monkeypatch.setattr(
+        service.ai,
+        "generate",
+        lambda prompt: prompts.append(prompt) or "Returns are accepted within 30 days.",
+    )
+
+    response = service.respond(
+        db,
+        "What is your return and refund policy?",
+        customer_id="CUST-TEST",
+    )
+
+    assert response.sentiment == "Neutral"
+    assert response.escalated is False
+    assert response.ticket_id is None
+    assert rag.queries == ["What is your return and refund policy?"]
+    assert "Returns are accepted within 30 days of delivery." in prompts[0]
+    assert db.query(Ticket).count() == 0
+
+
+def test_negative_sentiment_does_not_create_ticket(db, monkeypatch):
+    rag = StubRagService()
+    monkeypatch.setattr("app.services.chat_service.RagService", lambda: rag)
+    service = ChatService()
+    monkeypatch.setattr(service.ai, "generate", lambda _prompt: "I can help with that.")
+
+    response = service.respond(
+        db,
+        "This is terrible service.",
+        customer_id="CUST-TEST",
+    )
+
+    assert response.sentiment == "Negative"
+    assert response.escalated is False
+    assert response.ticket_id is None
+    assert db.query(Ticket).count() == 0
+
+
+def test_high_risk_fraud_issue_still_creates_high_priority_ticket(db, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.chat_service.RagService",
+        lambda: StubRagService(),
+    )
+    service = ChatService()
+    monkeypatch.setattr(
+        service.ai,
+        "generate",
+        lambda _prompt: pytest.fail("High-risk issue must escalate before AI generation"),
+    )
+
+    response = service.respond(
+        db,
+        "I suspect fraud on my account",
+        customer_id="CUST-TEST",
+    )
+
+    ticket = db.get(Ticket, response.ticket_id)
+    assert response.escalated is True
+    assert ticket is not None
+    assert ticket.priority == "High"

@@ -47,10 +47,14 @@ def test_http_failures_are_logged_without_prompt_or_error_details(
     expected_category,
     expected_status,
 ):
+    attempts = []
+
     def fail_request(*args, **kwargs):
+        attempts.append(1)
         raise exception
 
     monkeypatch.setattr("app.services.ai_service.httpx.post", fail_request)
+    monkeypatch.setattr("app.services.ai_service.time.sleep", lambda delay: None)
     caplog.set_level(logging.WARNING, logger="app.services.ai_service")
 
     with pytest.raises(RuntimeError, match="AI assistant is currently unavailable"):
@@ -59,8 +63,37 @@ def test_http_failures_are_logged_without_prompt_or_error_details(
     assert expected_category in caplog.text
     if expected_status:
         assert expected_status in caplog.text
+    retryable_failure = (
+        expected_category == "category=connection_error"
+        or expected_status == "status_code=503"
+    )
+    assert len(attempts) == (2 if retryable_failure else 1)
     assert PROMPT not in caplog.text
     assert str(exception) not in caplog.text
+
+
+def test_retryable_connection_failure_retries_once_then_succeeds(monkeypatch, caplog):
+    attempts = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"response": "Recovered response"}
+
+    def request(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise httpx.ConnectError("temporary connection failure")
+        return FakeResponse()
+
+    monkeypatch.setattr("app.services.ai_service.httpx.post", request)
+    monkeypatch.setattr("app.services.ai_service.time.sleep", lambda delay: None)
+
+    assert create_service().generate(PROMPT) == "Recovered response"
+    assert len(attempts) == 2
+    assert PROMPT not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -115,3 +148,28 @@ def test_successful_ollama_response_is_returned(monkeypatch, caplog):
 
     assert create_service().generate(PROMPT) == "The answer"
     assert "Ollama generation failed" not in caplog.text
+
+
+def test_remote_ollama_api_key_is_sent_without_being_logged(monkeypatch, caplog):
+    captured = {}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"response": "The answer"}
+
+    def request(*args, **kwargs):
+        captured.update(kwargs)
+        return FakeResponse()
+
+    monkeypatch.setattr("app.services.ai_service.httpx.post", request)
+    service = create_service()
+    service.api_key = "test-only-api-key-value"
+
+    assert service.generate(PROMPT) == "The answer"
+    assert captured["headers"] == {
+        "Authorization": "Bearer test-only-api-key-value"
+    }
+    assert "test-only-api-key-value" not in caplog.text

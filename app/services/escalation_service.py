@@ -24,7 +24,7 @@ def should_escalate(message: str, sentiment: str) -> str | None:
     normalized = message.lower()
     if any(phrase in normalized for phrase in ("human agent", "human support", "talk to a person", "speak to a person")):
         return "Customer requested a human support representative"
-    if any(phrase in normalized for phrase in ("refund", "legal", "discrimination", "security breach", "fraud")):
+    if any(phrase in normalized for phrase in ("legal", "discrimination", "security breach", "fraud")):
         return "Potentially sensitive or high-priority issue"
     if (
         any(phrase in normalized for phrase in REPEATED_CONTACT_PHRASES)

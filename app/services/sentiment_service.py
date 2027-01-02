@@ -4,7 +4,7 @@ POSITIVE = {
 }
 NEGATIVE = {
     "angry", "bad", "broken", "cancel", "complaint", "frustrated", "hate",
-    "issue", "refund", "slow", "terrible", "unhappy", "worst", "urgent",
+    "issue", "slow", "terrible", "unhappy", "worst", "urgent",
 }
 
 

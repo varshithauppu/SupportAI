@@ -1,6 +1,8 @@
 import hashlib
+import logging
 import math
 import re
+import sqlite3
 from collections import Counter
 from pathlib import Path
 from uuid import uuid4
@@ -12,16 +14,35 @@ from app.database.models import KnowledgeDocument
 from app.utils.document_loader import chunk_text, extract_text
 
 
+logger = logging.getLogger(__name__)
+
+
+def _chroma_exception_types() -> tuple[type[Exception], ...]:
+    try:
+        from chromadb.errors import ChromaError
+    except ImportError:
+        return (OSError, sqlite3.Error, ValueError, RuntimeError)
+    return (ChromaError, OSError, sqlite3.Error, ValueError, RuntimeError)
+
+
 class RagService:
     def __init__(self) -> None:
         self.collection = None
         try:
             import chromadb
+        except ImportError:
+            logger.warning("Knowledge retrieval unavailable: category=dependency_error")
+            return
+        try:
             persist_directory = settings.project_root / settings.chroma_persist_directory
             persist_directory.mkdir(parents=True, exist_ok=True)
             client = chromadb.PersistentClient(path=str(persist_directory))
             self.collection = client.get_or_create_collection("support_knowledge")
-        except Exception:
+        except _chroma_exception_types() as exc:
+            logger.warning(
+                "Knowledge retrieval unavailable: category=initialization_error error_type=%s",
+                type(exc).__name__,
+            )
             self.collection = None
 
     @staticmethod
@@ -38,13 +59,27 @@ class RagService:
         return [value / norm for value in vector] if norm else vector
 
     def index_file(self, db: Session, source_path: Path) -> KnowledgeDocument:
-        data = source_path.read_bytes()
+        return self.index_content(
+            db,
+            filename=source_path.name,
+            content=source_path.read_bytes(),
+        )
+
+    def index_content(
+        self,
+        db: Session,
+        filename: str,
+        content: bytes,
+    ) -> KnowledgeDocument:
+        data = content
         checksum = hashlib.sha256(data).hexdigest()
         existing = db.query(KnowledgeDocument).filter(KnowledgeDocument.checksum == checksum).first()
         if existing:
             return existing
 
-        safe_name = f"{uuid4().hex}_{source_path.name}"
+        clean_filename = Path(filename.replace("\\", "/")).name
+        suffix = Path(clean_filename).suffix
+        safe_name = f"{uuid4().hex}_{clean_filename}"
         storage_dir = settings.project_root / settings.knowledge_base_directory
         storage_dir.mkdir(parents=True, exist_ok=True)
         storage_path = storage_dir / safe_name
@@ -52,8 +87,8 @@ class RagService:
 
         document = KnowledgeDocument(
             id=f"doc-{uuid4().hex[:12]}",
-            filename=source_path.name,
-            file_type=source_path.suffix.lower().lstrip("."),
+            filename=clean_filename,
+            file_type=suffix.lower().lstrip("."),
             storage_path=str(storage_path),
             checksum=checksum,
             status="Processing",
@@ -88,11 +123,18 @@ class RagService:
     def retrieve(self, query: str, limit: int = 3) -> list[dict]:
         if self.collection is None:
             return []
-        result = self.collection.query(
-            query_embeddings=[self.embed(query)],
-            n_results=max(1, limit),
-            include=["documents", "metadatas", "distances"],
-        )
+        try:
+            result = self.collection.query(
+                query_embeddings=[self.embed(query)],
+                n_results=max(1, limit),
+                include=["documents", "metadatas", "distances"],
+            )
+        except _chroma_exception_types() as exc:
+            logger.warning(
+                "Knowledge retrieval failed: category=query_error error_type=%s",
+                type(exc).__name__,
+            )
+            return []
         documents = result.get("documents", [[]])[0]
         metadatas = result.get("metadatas", [[]])[0]
         distances = result.get("distances", [[]])[0]

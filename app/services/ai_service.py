@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Iterable
 
 import httpx
@@ -10,6 +11,8 @@ logger = logging.getLogger(__name__)
 UNAVAILABLE_MESSAGE = (
     "The AI assistant is currently unavailable. Please try again or create a support ticket."
 )
+MAX_ATTEMPTS = 2
+RETRYABLE_STATUS_CODES = {502, 503, 504}
 
 
 class AiService:
@@ -17,28 +20,55 @@ class AiService:
         self.base_url = settings.ollama_base_url.rstrip("/")
         self.model = settings.ollama_model
         self.timeout = settings.ollama_timeout_seconds
+        self.api_key = settings.ollama_api_key
 
     def generate(self, prompt: str) -> str:
-        try:
-            response = httpx.post(
-                f"{self.base_url}/api/generate",
-                json={"model": self.model, "prompt": prompt, "stream": False},
-                timeout=self.timeout,
-            )
-            response.raise_for_status()
-        except httpx.TimeoutException:
-            logger.warning("Ollama generation failed: category=timeout")
-            raise RuntimeError(UNAVAILABLE_MESSAGE) from None
-        except httpx.ConnectError:
-            logger.warning("Ollama generation failed: category=connection_error")
-            raise RuntimeError(UNAVAILABLE_MESSAGE) from None
-        except httpx.HTTPStatusError as exc:
-            logger.warning(
-                "Ollama generation failed: category=http_error status_code=%d",
-                exc.response.status_code,
-            )
-            raise RuntimeError(UNAVAILABLE_MESSAGE) from None
-        except httpx.HTTPError:
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                api_key = getattr(self, "api_key", None)
+                headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+                response = httpx.post(
+                    f"{self.base_url}/api/generate",
+                    json={"model": self.model, "prompt": prompt, "stream": False},
+                    headers=headers,
+                    timeout=httpx.Timeout(
+                        self.timeout,
+                        connect=min(self.timeout, 10.0),
+                    ),
+                )
+                response.raise_for_status()
+                break
+            except httpx.ConnectTimeout:
+                if attempt + 1 < MAX_ATTEMPTS:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                logger.warning("Ollama generation failed: category=timeout")
+                raise RuntimeError(UNAVAILABLE_MESSAGE) from None
+            except httpx.ConnectError:
+                if attempt + 1 < MAX_ATTEMPTS:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                logger.warning("Ollama generation failed: category=connection_error")
+                raise RuntimeError(UNAVAILABLE_MESSAGE) from None
+            except httpx.TimeoutException:
+                logger.warning("Ollama generation failed: category=timeout")
+                raise RuntimeError(UNAVAILABLE_MESSAGE) from None
+            except httpx.HTTPStatusError as exc:
+                if (
+                    exc.response.status_code in RETRYABLE_STATUS_CODES
+                    and attempt + 1 < MAX_ATTEMPTS
+                ):
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                logger.warning(
+                    "Ollama generation failed: category=http_error status_code=%d",
+                    exc.response.status_code,
+                )
+                raise RuntimeError(UNAVAILABLE_MESSAGE) from None
+            except httpx.HTTPError:
+                logger.warning("Ollama generation failed: category=http_error")
+                raise RuntimeError(UNAVAILABLE_MESSAGE) from None
+        else:
             logger.warning("Ollama generation failed: category=http_error")
             raise RuntimeError(UNAVAILABLE_MESSAGE) from None
 

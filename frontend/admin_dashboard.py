@@ -1,9 +1,18 @@
-import os
-
-import httpx
 import streamlit as st
 
-from admin_auth import clear_session_if_unauthorized
+from frontend.runtime_config import RuntimeConfigurationError, initialize_runtime
+
+try:
+    initialize_runtime()
+except RuntimeConfigurationError as exc:
+    st.error(str(exc))
+    st.stop()
+
+from frontend.direct_services import (
+    AdminSessionExpired,
+    DirectServiceError,
+    get_direct_services,
+)
 from conversation_sentiment import conversation_message_sentiment_label
 from supportai_ui import (
     apply_theme,
@@ -12,13 +21,14 @@ from supportai_ui import (
     render_hero,
     render_page_header,
 )
-from ticket_assignments import (
-    active_support_agent_usernames,
-    ticket_assignee_options,
-)
+from ticket_assignments import active_support_agent_usernames, ticket_assignee_options
 
 
-API_URL = os.getenv("API_URL", "http://127.0.0.1:8000")
+try:
+    direct_services = get_direct_services()
+except DirectServiceError as exc:
+    st.error(str(exc))
+    st.stop()
 
 apply_theme("Support administration")
 
@@ -30,24 +40,6 @@ if "admin_username" not in st.session_state:
     st.session_state.admin_username = None
 if "admin_auth_notice" not in st.session_state:
     st.session_state.admin_auth_notice = None
-
-
-def auth_headers() -> dict[str, str]:
-    if not st.session_state.admin_token:
-        return {}
-    return {"Authorization": f"Bearer {st.session_state.admin_token}"}
-
-
-def handle_unauthorized(response: httpx.Response) -> None:
-    if clear_session_if_unauthorized(response.status_code, st.session_state):
-        st.rerun()
-
-
-def api_get(path: str):
-    response = httpx.get(f"{API_URL}{path}", headers=auth_headers(), timeout=30)
-    handle_unauthorized(response)
-    response.raise_for_status()
-    return response.json()
 
 
 def badge_kind(value: str) -> str:
@@ -117,25 +109,16 @@ if not st.session_state.admin_token:
                 )
         if submitted:
             try:
-                response = httpx.post(
-                    f"{API_URL}/admin/login",
-                    json={"username": username, "password": password},
-                    timeout=15,
-                )
-                response.raise_for_status()
-                login_data = response.json()
+                login_data = direct_services.login(username, password)
+                if not login_data:
+                    st.error("Invalid credentials.")
+                    st.stop()
                 st.session_state.admin_token = login_data["access_token"]
                 st.session_state.admin_role = login_data["role"]
                 st.session_state.admin_username = login_data["username"]
                 st.rerun()
-            except httpx.HTTPStatusError as exc:
-                try:
-                    detail = exc.response.json().get("detail", "Sign-in failed.")
-                except ValueError:
-                    detail = "Sign-in failed."
-                st.error(detail)
-            except httpx.HTTPError:
-                st.error("The authentication service is unavailable.")
+            except DirectServiceError as exc:
+                st.error(str(exc))
     st.stop()
 
 with st.sidebar:
@@ -172,7 +155,7 @@ try:
             "Support overview",
             "A live snapshot of conversations and support activity.",
         )
-        overview = api_get("/admin/overview")
+        overview = direct_services.overview(st.session_state.admin_token)
         st.write("")
         metric_columns = st.columns(5)
         metrics = [
@@ -194,7 +177,7 @@ try:
             "Conversations",
             "Review customer conversations and their recorded sentiment.",
         )
-        conversations = api_get("/admin/conversations")
+        conversations = direct_services.conversations(st.session_state.admin_token)
         if not conversations:
             st.info("No conversations yet.")
         else:
@@ -232,7 +215,7 @@ try:
             "Ticket management",
             "Review priorities, ownership, and customer support status.",
         )
-        tickets = api_get("/admin/tickets")
+        tickets = direct_services.tickets(st.session_state.admin_token)
         if not tickets:
             st.info("No support tickets yet.")
         else:
@@ -263,7 +246,7 @@ try:
                 )
                 current_assignee = selected["assigned_to"]
                 if st.session_state.admin_role == "administrator":
-                    users = api_get("/admin/users")
+                    users = direct_services.staff(st.session_state.admin_token)
                     active_usernames = active_support_agent_usernames(users)
                     if active_usernames:
                         options, selected_index = ticket_assignee_options(
@@ -306,18 +289,13 @@ try:
                     "Save ticket changes",
                     icon=":material/save:",
                 ):
-                    response = httpx.patch(
-                        f"{API_URL}/admin/tickets/{selected_id}",
-                        json={
-                            "status": status_value,
-                            "assigned_to": assigned_to or None,
-                            "note": note or None,
-                        },
-                        headers=auth_headers(),
-                        timeout=30,
+                    direct_services.update_ticket(
+                        st.session_state.admin_token,
+                        selected_id,
+                        status_value,
+                        assigned_to=assigned_to or None,
+                        note=note or None,
                     )
-                    handle_unauthorized(response)
-                    response.raise_for_status()
                     st.success("Ticket updated.")
                     st.rerun()
 
@@ -336,31 +314,15 @@ try:
                 "Index document",
                 icon=":material/upload_file:",
             ):
-                response = httpx.post(
-                    f"{API_URL}/admin/documents/upload",
-                    files={
-                        "file": (
-                            uploaded.name,
-                            uploaded.getvalue(),
-                            uploaded.type,
-                        )
-                    },
-                    headers=auth_headers(),
-                    timeout=120,
+                direct_services.upload_document(
+                    st.session_state.admin_token,
+                    uploaded.name,
+                    uploaded.getvalue(),
                 )
-                handle_unauthorized(response)
-                if response.status_code >= 400:
-                    st.error(
-                        response.json().get(
-                            "detail",
-                            "Document upload failed",
-                        )
-                    )
-                else:
-                    st.success(f"Indexed {uploaded.name}")
-                    st.rerun()
+                st.success(f"Indexed {uploaded.name}")
+                st.rerun()
 
-        documents = api_get("/admin/documents")
+        documents = direct_services.documents(st.session_state.admin_token)
         st.subheader("Indexed documents")
         if not documents:
             st.info("No knowledge documents uploaded.")
@@ -382,13 +344,10 @@ try:
                             key=f"remove-{document['id']}",
                             icon=":material/delete_outline:",
                         ):
-                            response = httpx.delete(
-                                f"{API_URL}/admin/documents/{document['id']}",
-                                headers=auth_headers(),
-                                timeout=30,
+                            direct_services.remove_document(
+                                st.session_state.admin_token,
+                                document["id"],
                             )
-                            handle_unauthorized(response)
-                            response.raise_for_status()
                             st.rerun()
 
     elif page == "Staff":
@@ -410,29 +369,16 @@ try:
                     icon=":material/person_add:",
                 )
             if submitted:
-                response = httpx.post(
-                    f"{API_URL}/admin/users",
-                    json={
-                        "username": username,
-                        "password": password,
-                        "role": role,
-                    },
-                    headers=auth_headers(),
-                    timeout=30,
+                direct_services.create_staff(
+                    st.session_state.admin_token,
+                    username,
+                    password,
+                    role,
                 )
-                handle_unauthorized(response)
-                if response.status_code >= 400:
-                    st.error(
-                        response.json().get(
-                            "detail",
-                            "Could not create staff account",
-                        )
-                    )
-                else:
-                    st.success(f"Created {role.replace('_', ' ')} account.")
-                    st.rerun()
+                st.success(f"Created {role.replace('_', ' ')} account.")
+                st.rerun()
 
-        users = api_get("/admin/users")
+        users = direct_services.staff(st.session_state.admin_token)
         st.subheader("Team members")
         if not users:
             st.info("No staff accounts found.")
@@ -453,8 +399,8 @@ try:
             "Analytics",
             "Live summaries calculated from available support records.",
         )
-        tickets = api_get("/admin/tickets")
-        conversations = api_get("/admin/conversations")
+        tickets = direct_services.tickets(st.session_state.admin_token)
+        conversations = direct_services.conversations(st.session_state.admin_token)
         message_sentiments = [
             message.get("sentiment", "Unknown")
             for conversation in conversations
@@ -539,5 +485,15 @@ try:
                 "Sign out from the sidebar to end this authenticated session."
             )
 
-except httpx.HTTPError as exc:
-    st.error(f"Could not load dashboard data: {exc}")
+except AdminSessionExpired:
+    st.session_state.admin_token = None
+    st.session_state.admin_role = None
+    st.session_state.admin_username = None
+    st.session_state.admin_auth_notice = "Your session expired. Please sign in again."
+    st.rerun()
+except PermissionError as exc:
+    st.error(str(exc))
+except DirectServiceError as exc:
+    st.error(str(exc))
+except (LookupError, ValueError) as exc:
+    st.error(str(exc))

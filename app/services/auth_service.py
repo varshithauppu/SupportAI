@@ -173,6 +173,38 @@ def read_access_token(
         return None
 
 
+def authenticate_staff(
+    db: Session,
+    username: str,
+    password: str,
+) -> StaffUser | None:
+    user = db.scalar(select(StaffUser).where(StaffUser.username == username))
+    if not user or not user.is_active or not verify_password(password, user.password_hash):
+        return None
+    return user
+
+
+def staff_from_access_token(
+    db: Session,
+    token: str,
+    secret: str,
+) -> StaffUser | None:
+    user_id = read_access_token(token, secret)
+    user = db.get(StaffUser, user_id) if user_id else None
+    if not user or not user.is_active:
+        return None
+    return user
+
+
+def require_staff_role(
+    staff: StaffUser,
+    allowed_roles: set[str] | frozenset[str],
+) -> StaffUser:
+    if staff.role not in allowed_roles:
+        raise PermissionError("Insufficient permissions")
+    return staff
+
+
 def bootstrap_admin(db: Session, config: Settings = settings) -> StaffUser | None:
     username = config.admin_username.strip() if config.admin_username else ""
     password = config.admin_password or ""

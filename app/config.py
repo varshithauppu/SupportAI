@@ -9,9 +9,11 @@ class Settings(BaseSettings):
     app_host: str = "127.0.0.1"
     app_port: int = 8000
     database_url: str = "sqlite:///./data/support.db"
+    seed_demo_data: bool | None = None
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.2:3b"
     ollama_timeout_seconds: float = 120.0
+    ollama_api_key: str | None = None
     embedding_model: str = "local-hash-384"
     chroma_persist_directory: str = "./data/chroma"
     knowledge_base_directory: str = "./knowledge_base"
@@ -31,6 +33,12 @@ class Settings(BaseSettings):
     @property
     def database_path(self) -> Path:
         return self.project_root / "data" / "support.db"
+
+    @property
+    def should_seed_demo_data(self) -> bool:
+        if self.seed_demo_data is not None:
+            return self.seed_demo_data
+        return self.app_env.casefold() != "production"
 
 
 settings = Settings()

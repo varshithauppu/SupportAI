@@ -1,16 +1,30 @@
-import os
-
-import httpx
 import streamlit as st
 
+from frontend.runtime_config import RuntimeConfigurationError, initialize_runtime
+
+
+try:
+    initialize_runtime()
+except RuntimeConfigurationError as exc:
+    st.error(str(exc))
+    st.stop()
+
+from frontend.direct_services import (
+    DirectServiceError,
+    ServiceUnavailable,
+    get_direct_services,
+)
 from order_tracking import (
     build_chat_payload,
     order_tracking_state_for_response,
 )
 from supportai_ui import apply_theme, render_brand, render_hero, render_page_header
 
-
-API_URL = os.getenv("API_URL", "http://127.0.0.1:8000")
+try:
+    direct_services = get_direct_services()
+except DirectServiceError as exc:
+    st.error(str(exc))
+    st.stop()
 
 apply_theme("Customer support")
 
@@ -71,14 +85,14 @@ def send_message(prompt: str) -> None:
                     st.session_state.awaiting_customer_id,
                     st.session_state.pending_order_id,
                 )
-                response = httpx.post(
-                    f"{API_URL}/chat",
-                    json=payload,
-                    timeout=75,
+                data = direct_services.send_message(
+                    message=payload["message"],
+                    conversation_id=payload["conversation_id"],
+                    customer_id=payload["customer_id"],
+                    order_id=payload.get("order_id"),
+                    verification_detail=payload.get("verification_detail"),
                 )
-                response.raise_for_status()
-                data = response.json()
-                answer = data["message"]
+                answer = data.message
                 (
                     st.session_state.awaiting_order_id,
                     st.session_state.pending_order_id,
@@ -87,40 +101,35 @@ def send_message(prompt: str) -> None:
                     answer,
                     payload.get("order_id"),
                 )
-                st.session_state.conversation_id = data["conversation_id"]
-                message_data["sources"] = data.get("sources", [])
-                message_data["ticket_id"] = data.get("ticket_id")
+                st.session_state.conversation_id = data.conversation_id
+                message_data["sources"] = [
+                    source.model_dump() for source in data.sources
+                ]
+                message_data["ticket_id"] = data.ticket_id
                 st.write(answer)
-                if data.get("ticket_id"):
-                    st.success(f"Support ticket created: {data['ticket_id']}")
+                if data.ticket_id:
+                    st.success(f"Support ticket created: {data.ticket_id}")
                     st.session_state.created_tickets.append(
-                        {"ticket_id": data["ticket_id"], "message": prompt}
+                        {"ticket_id": data.ticket_id, "message": prompt}
                     )
-                if data.get("sources"):
+                if data.sources:
                     st.caption(
                         "Sources: "
                         + ", ".join(
-                            source["document_name"] for source in data["sources"]
+                            source.document_name for source in data.sources
                         )
                     )
-            except httpx.HTTPStatusError as exc:
-                try:
-                    detail = exc.response.json().get(
-                        "detail",
-                        "The request could not be completed.",
-                    )
-                except ValueError:
-                    detail = "The request could not be completed."
-                answer = f"Sorry, I could not complete that request: {detail}"
-                st.error(answer)
-            except (httpx.HTTPError, httpx.TimeoutException):
+            except ServiceUnavailable:
                 answer = (
                     "The support service is unavailable right now. "
                     "Please try again shortly."
                 )
                 st.error(answer)
-            except (KeyError, ValueError):
-                answer = "The support service returned an unexpected response."
+            except DirectServiceError as exc:
+                answer = str(exc)
+                st.error(answer)
+            except ValueError as exc:
+                answer = f"Sorry, I could not complete that request: {exc}"
                 st.error(answer)
 
     message_data["content"] = answer

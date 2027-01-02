@@ -38,3 +38,24 @@ def test_repeated_unresolved_complaint_creates_high_priority_ticket(db):
 
 def test_negative_sentiment_alone_does_not_trigger_escalation():
     assert should_escalate("This is terrible service.", "Negative") is None
+
+
+def test_return_and_refund_policy_question_does_not_trigger_escalation():
+    assert should_escalate(
+        "What is your return and refund policy?",
+        "Neutral",
+    ) is None
+
+
+def test_explicit_human_request_triggers_escalation():
+    assert should_escalate(
+        "I want to speak to a human agent",
+        "Neutral",
+    ) == "Customer requested a human support representative"
+
+
+def test_fraud_report_triggers_high_risk_escalation():
+    assert should_escalate(
+        "I suspect fraud on my account",
+        "Negative",
+    ) == "Potentially sensitive or high-priority issue"

@@ -29,9 +29,13 @@ def _is_order_lookup_request(message: str, order_id: str | None) -> bool:
 
 
 class ChatService:
-    def __init__(self) -> None:
-        self.ai = AiService()
-        self.rag = RagService()
+    def __init__(
+        self,
+        ai_service: AiService | None = None,
+        rag_service: RagService | None = None,
+    ) -> None:
+        self.ai = ai_service or AiService()
+        self.rag = rag_service or RagService()
 
     def respond(
         self,
