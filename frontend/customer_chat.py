@@ -1,3 +1,14 @@
+import sys
+from pathlib import Path
+
+for import_path in (
+    Path(__file__).resolve().parents[1],
+    Path(__file__).resolve().parent,
+):
+    import_path_string = str(import_path)
+    if import_path_string not in sys.path:
+        sys.path.insert(0, import_path_string)
+
 import streamlit as st
 
 from frontend.runtime_config import RuntimeConfigurationError, initialize_runtime

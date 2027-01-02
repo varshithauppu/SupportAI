@@ -117,6 +117,15 @@ using `frontend\requirements.txt`; root `requirements.txt` remains the full
 backend/development/test environment. `API_URL` is no longer used by these
 Streamlit pages.
 
+For each Community Cloud app, select this repository's root, the `main` branch,
+and the corresponding entrypoint path above. If the deployment settings allow
+choosing a dependency file, select `frontend\requirements.txt`; the root
+`requirements.txt` is a compatible superset for environments that only install
+the repository-root dependency file. Do not set the app's repository directory
+to `frontend`: each entrypoint adds both the repository root (for `app` and
+`frontend` package imports) and its own directory (for the existing local
+frontend-module imports) to Python's import path.
+
 Both apps must be configured with the same shared database and the same
 production authentication and AI settings. Example secret *names* (the
 bracketed values are instructions, not usable URLs or credentials):
